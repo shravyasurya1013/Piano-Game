@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Falling Note Piano</title>
+<style>
+  /* Page colors: change these to restyle the game */
+  :root { --bg:#17132b; --panel:#2a2350; --stage:#0c0a1a; --text:#f4efff; --accent:#ffd66b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { height:100vh; height:100dvh; display:flex; flex-direction:column; align-items:center;
+         background:var(--bg); color:var(--text); font-family:"Trebuchet MS",system-ui,sans-serif; }
+  header, main { width:100%; max-width:720px; }
+  header { padding:8px; display:flex; flex-direction:column; gap:7px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; justify-content:center; }
+  button, input, select { font:inherit; color:var(--text); }
+  button, select, input[type=text], input[type=search], textarea {
+    background:var(--panel); border:1px solid #6b5fa8; border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; }
+  button.main { background:var(--accent); border-color:var(--accent); color:#231a05; font-weight:bold; }
+  input[type=range] { width:90px; vertical-align:middle; accent-color:var(--accent); }
+  #searchWrap { position:relative; flex:1; min-width:150px; }
+  #search { width:100%; }
+  #results { position:absolute; z-index:5; left:0; right:0; max-height:220px; overflow:auto;
+             background:var(--panel); border:1px solid #6b5fa8; }
+  #results button { display:block; width:100%; text-align:left; border:0; border-radius:0; }
+  #results p { padding:8px; }
+  #title, b.num { color:var(--accent); }
+  #screen { flex:1; min-height:100px; position:relative; background:var(--stage); }
+  main { flex:1; min-height:0; display:flex; flex-direction:column; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #keys { display:grid; grid-template-columns:repeat(8,1fr); height:clamp(90px,22vh,170px); }
+  .key { background:#fbf8ff; color:#231d3d; border:1px solid #847ca8; border-top:8px solid var(--c);
+         border-radius:0 0 8px 8px; display:flex; flex-direction:column; justify-content:flex-end;
+         align-items:center; padding:0 0 9px; touch-action:none; user-select:none;
+         -webkit-user-select:none; -webkit-touch-callout:none; }
+  .key.down { background:var(--c); transform:translateY(3px); }
+  kbd { display:inline-block; margin-top:3px; padding:0 7px; border:1px solid #847ca8; border-radius:4px; }
+  dialog { margin:auto; width:min(92vw,430px); max-height:92vh; overflow:auto; padding:18px;
+           background:var(--bg); color:var(--text); border:1px solid #6b5fa8; border-radius:12px; }
+  dialog::backdrop { background:#000b; }
+  dialog h2, dialog p { margin-bottom:10px; }
+  #guide { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:12px; }
+  #guide div { text-align:center; padding:8px 0; border-radius:6px; background:var(--c);
+               color:#14102a; font-weight:bold; }
+  #addBox input, #addBox textarea { display:block; width:100%; margin:4px 0 10px; font:inherit; color:var(--text); }
+  #error { color:#ff8d9b; }
+  #saved div { display:flex; justify-content:space-between; align-items:center; margin-top:6px; gap:8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <div id="searchWrap">
+      <input id="search" type="search" placeholder="Search songs" autocomplete="off" aria-label="Search songs">
+      <div id="results" hidden></div>
+    </div>
+    <button id="add">+ Add Custom Song</button>
+    <button id="help">Keys Guide</button>
+  </div>
+  <div class="row">
+    <select id="mode" aria-label="Mode">
+      <option value="practice">Practice Mode</option>
+      <option value="arcade">Arcade Mode</option>
+    </select>
+    <label>BPM <input id="bpm" type="range" min="60" max="140" value="90"> <span id="bpmText">90</span></label>
+    <button id="start" class="main">Start</button>
+  </div>
+  <div class="row">
+    <span id="title"></span>
+    <span>Score <b class="num" id="score">0</b></span>
+    <span>Combo <b class="num" id="combo">0</b></span>
+    <span>Best <b class="num" id="best">0</b></span>
+  </div>
+</header>
+<main>
+  <div id="screen"><canvas id="game"></canvas></div>
+  <div id="keys"></div>
+</main>
+
+<dialog id="welcome">
+  <h2>Welcome to Falling Note Piano</h2>
+  <p>Press these keyboard letters to play:</p>
+  <div id="guide"></div>
+  <p>You can also click or tap the piano keys on screen. Play each note when its bar reaches the white line.</p>
+  <button id="play" class="main">Play</button>
+</dialog>
+
+<dialog id="addBox">
+  <h2>Add a custom song</h2>
+  <label>Song title <input id="newTitle" type="text" maxlength="50"></label>
+  <label>Notes, separated by spaces
+    <textarea id="newNotes" rows="4" placeholder="C4 C4 G4 G4 A4 A4 G4"></textarea></label>
+  <p>Use C D E F G A B for the lower octave and C5 for high C. Each note lasts one beat.</p>
+  <p id="error" role="alert"></p>
+  <button id="save" class="main">Save and Play</button>
+  <button id="close">Close</button>
+  <div id="saved"></div>
+</dialog>
+
+<script>
+/* ========= SONGS =========
+   n(note, beat, duration) makes one { note, beat, duration } object.
+   To add a built-in song, copy a block and rename it.
+   note: C4 to C5,  beat: when it reaches the line,  duration: length in beats */
+const n = (note, beat, duration = 1) => ({ note, beat, duration });
+const SONGS = {
+  "Twinkle Twinkle Little Star": [
+    n("C4",0),n("C4",1),n("G4",2),n("G4",3),n("A4",4),n("A4",5),n("G4",6,2),
+    n("F4",8),n("F4",9),n("E4",10),n("E4",11),n("D4",12),n("D4",13),n("C4",14,2),
+    n("G4",16),n("G4",17),n("F4",18),n("F4",19),n("E4",20),n("E4",21),n("D4",22,2),
+    n("G4",24),n("G4",25),n("F4",26),n("F4",27),n("E4",28),n("E4",29),n("D4",30,2),
+    n("C4",32),n("C4",33),n("G4",34),n("G4",35),n("A4",36),n("A4",37),n("G4",38,2),
+    n("F4",40),n("F4",41),n("E4",42),n("E4",43),n("D4",44),n("D4",45),n("C4",46,2)
+  ],
+  "Ode to Joy": [
+    n("E4",0),n("E4",1),n("F4",2),n("G4",3),n("G4",4),n("F4",5),n("E4",6),n("D4",7),
+    n("C4",8),n("C4",9),n("D4",10),n("E4",11),n("E4",12,1.5),n("D4",13.5,.5),n("D4",14,2),
+    n("E4",16),n("E4",17),n("F4",18),n("G4",19),n("G4",20),n("F4",21),n("E4",22),n("D4",23),
+    n("C4",24),n("C4",25),n("D4",26),n("E4",27),n("D4",28,1.5),n("C4",29.5,.5),n("C4",30,2)
+  ],
+  "Mary Had a Little Lamb": [
+    n("E4",0),n("D4",1),n("C4",2),n("D4",3),n("E4",4),n("E4",5),n("E4",6,2),
+    n("D4",8),n("D4",9),n("D4",10,2),n("E4",12),n("G4",13),n("G4",14,2),
+    n("E4",16),n("D4",17),n("C4",18),n("D4",19),n("E4",20),n("E4",21),n("E4",22),n("E4",23),
+    n("D4",24),n("D4",25),n("E4",26),n("D4",27),n("C4",28,4)
+  ],
+  "Frere Jacques": [
+    n("C4",0),n("D4",1),n("E4",2),n("C4",3),n("C4",4),n("D4",5),n("E4",6),n("C4",7),
+    n("E4",8),n("F4",9),n("G4",10,2),n("E4",12),n("F4",13),n("G4",14,2),
+    n("G4",16,.5),n("A4",16.5,.5),n("G4",17,.5),n("F4",17.5,.5),n("E4",18),n("C4",19),
+    n("G4",20,.5),n("A4",20.5,.5),n("G4",21,.5),n("F4",21.5,.5),n("E4",22),n("C4",23),
+    n("C4",24),n("G4",25),n("C4",26,2),n("C4",28),n("G4",29),n("C4",30,2)
+  ],
+  "Jingle Bells": [
+    n("E4",0),n("E4",1),n("E4",2,2),n("E4",4),n("E4",5),n("E4",6,2),
+    n("E4",8),n("G4",9),n("C4",10,1.5),n("D4",11.5,.5),n("E4",12,4),
+    n("F4",16),n("F4",17),n("F4",18,1.5),n("F4",19.5,.5),n("F4",20),n("E4",21),n("E4",22),n("E4",23,.5),n("E4",23.5,.5),
+    n("E4",24),n("D4",25),n("D4",26),n("E4",27),n("D4",28,2),n("G4",30,2),
+    n("E4",32),n("E4",33),n("E4",34,2),n("E4",36),n("E4",37),n("E4",38,2),
+    n("E4",40),n("G4",41),n("C4",42,1.5),n("D4",43.5,.5),n("E4",44,4),
+    n("F4",48),n("F4",49),n("F4",50,1.5),n("F4",51.5,.5),n("F4",52),n("E4",53),n("E4",54),n("E4",55,.5),n("E4",55.5,.5),
+    n("G4",56),n("G4",57),n("F4",58),n("D4",59),n("C4",60,4)
+  ]
+};
+
+/* ========= SETTINGS ========= */
+const NOTES  = ["C4","D4","E4","F4","G4","A4","B4","C5"];
+const KEYS   = ["A","S","D","F","G","H","J","K"];
+const FREQS  = [261.63,293.66,329.63,349.23,392.00,440.00,493.88,523.25];
+// Change key and bar colors here (C4 to C5)
+const COLORS = ["#ff5c7a","#ff9f45","#ffe14d","#6ee86e","#3fe0d0","#4da6ff","#9b7bff","#ff70d9"];
+const PERFECT = 0.08, GOOD = 0.18;   // timing windows in seconds
+
+const $ = id => document.getElementById(id);
+const canvas = $("game"), ctx = canvas.getContext("2d");
+
+/* ========= STORAGE ========= */
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+  catch { return fallback; }
+}
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch { return false; }
+}
+let custom;                       // saved songs: title -> array of note names
+try { custom = new Map(load("piano-custom", [])); }
+catch { custom = new Map(); }
+
+let songName, notes = [], state = "idle", songTime = 0, startMs = 0;
+let bpm = 90, score = 0, combo = 0, feedback = { text:"", color:"", until:0 };
+
+const spb = () => 60 / bpm;       // seconds per beat
+const paused = () => document.hidden || document.querySelector("dialog[open]");
+const anchor = () => startMs = performance.now() - songTime * 1000;
+const bestKey = () => `piano-best:${songName}:${$("mode").value}`;
+
+function updateStats() {
+  let best = Number(load(bestKey(), 0));
+  if (score > best) store(bestKey(), best = score);
+  $("score").textContent = score;
+  $("combo").textContent = combo;
+  $("best").textContent = best;
+}
+
+/* ========= SOUND ========= */
+let audio, output;
+function unlockAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio) {
+    audio = new AC();
+    output = audio.createDynamicsCompressor();
+    output.connect(audio.destination);
+  }
+  if (audio.state !== "running") audio.resume();
+}
+
+function playTone(i) {
+  if (!audio) return;
+  const t = audio.currentTime;
+  const osc = audio.createOscillator(), gain = audio.createGain();
+  osc.type = "triangle";
+  osc.frequency.value = FREQS[i];
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(0.35, t + 0.02);         // fade in
+  gain.gain.exponentialRampToValueAtTime(0.12, t + 0.3);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.8);    // fade out
+  gain.gain.linearRampToValueAtTime(0, t + 0.83);
+  osc.connect(gain).connect(output);
+  osc.start(t);
+  osc.stop(t + 0.85);
+}
+
+/* ========= GAME ========= */
+function reset() {
+  const data = SONGS[songName] || custom.get(songName).map((note, i) => n(note, i));
+  notes = data.map(d => ({ ...d, lane:NOTES.indexOf(d.note), done:false, hit:false }))
+    .filter(d => d.lane >= 0);
+  state = "idle";
+  songTime = -4 * spb();          // 4 beats of lead-in
+  score = combo = 0;
+  feedback.until = 0;
+  $("title").textContent = songName;
+  $("start").textContent = "Start";
+  updateStats();
+}
+
+function choose(name) {
+  songName = name;
+  $("search").value = "";
+  $("results").hidden = true;
+  $("search").blur();
+  reset();
+}
+
+function start() {
+  unlockAudio();
+  reset();
+  state = "playing";
+  anchor();
+  $("start").textContent = "Restart";
+}
+
+function say(text, color) {
+  feedback = { text, color, until:performance.now() + 700 };
+}
+function award(points, text, color) {
+  score += points;
+  combo++;
+  say(text, color);
+  updateStats();
+}
+function miss(text) {
+  combo = 0;
+  say(text, "#ff8d9b");
+  updateStats();
+}
+
+// Move songTime forward from the real clock
+function tick() {
+  if (state !== "playing" || paused()) return anchor();
+  songTime = (performance.now() - startMs) / 1000;
+
+  if ($("mode").value === "practice") {
+    const next = notes.find(d => !d.done);
+    if (next && songTime > next.beat * spb()) {   // wait on the hit line
+      songTime = next.beat * spb();
+      anchor();
+    }
+  } else {
+    for (const d of notes) {
+      if (!d.done && songTime - d.beat * spb() > GOOD) {
+        d.done = true;
+        miss("Miss");
+      }
+    }
+  }
+  const last = notes[notes.length - 1];
+  if (notes.every(d => d.done) && songTime >= (last.beat + last.duration) * spb()) state = "done";
+}
+
+function judge(lane) {
+  tick();
+  if (state !== "playing") return;
+  const away = d => d.beat * spb() - songTime;    // + early, - late
+
+  if ($("mode").value === "practice") {
+    const next = notes.find(d => !d.done);
+    if (!next) return;
+    if (next.lane === lane && away(next) <= GOOD) {
+      next.done = next.hit = true;
+      award(100, "Nice!", "#8dffb0");
+    } else miss(next.lane === lane ? "Wait for it" : "Try " + next.note);
+  } else {
+    const d = notes.find(d => !d.done && d.lane === lane && Math.abs(away(d)) <= GOOD);
+    if (!d) return miss("Miss");
+    d.done = d.hit = true;
+    if (Math.abs(away(d)) <= PERFECT) award(100, "Perfect!", "#ffd66b");
+    else award(50, "Good", "#8dffb0");
+  }
+}
+
+/* ========= DRAWING ========= */
+function draw() {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const lane = W / 8, hitY = H - 6, speed = H / (4 * spb());   // pixels per second
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff14";
+  for (let i = 1; i < 8; i++) ctx.fillRect(i * lane, 0, 1, H);
+  ctx.textAlign = "center";
+  ctx.font = "bold 14px Trebuchet MS, sans-serif";
+
+  if (state !== "idle") for (const d of notes) {
+    if (d.hit) continue;
+    const bottom = hitY - (d.beat * spb() - songTime) * speed;
+    const height = d.duration * spb() * speed - 5;
+    if (bottom < 0 || bottom - height > H) continue;
+    ctx.globalAlpha = d.done ? 0.3 : 1;
+    ctx.fillStyle = ctx.shadowColor = COLORS[d.lane];
+    ctx.shadowBlur = 18;
+    ctx.fillRect(d.lane * lane + 5, bottom - height, lane - 10, height);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#14102a";
+    ctx.fillText(d.note, (d.lane + 0.5) * lane, bottom - 5);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.fillStyle = ctx.shadowColor = "#fff";   // hit line
+  ctx.shadowBlur = 16;
+  ctx.fillRect(0, hitY - 2, W, 4);
+  ctx.shadowBlur = 0;
+
+  ctx.font = "bold 22px Trebuchet MS, sans-serif";
+  if (performance.now() < feedback.until) {
+    ctx.fillStyle = feedback.color;
+    ctx.fillText(feedback.text, W / 2, H * 0.5);
+  }
+  if (state !== "playing") {
+    ctx.fillStyle = "#f4efff";
+    ctx.fillText(state === "done" ? "Song complete! Score: " + score : "Press Start to play", W / 2, H * 0.3);
+  }
+}
+
+function loop() {
+  tick();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+/* ========= PIANO INPUT ========= */
+const held = new Map();   // which finger or computer key holds which piano key
+
+const keyEls = NOTES.map((note, i) => {
+  const el = document.createElement("button");
+  el.className = "key";
+  el.style.setProperty("--c", COLORS[i]);
+  el.innerHTML = `<b>${note}</b><kbd>${KEYS[i]}</kbd>`;
+  el.addEventListener("pointerdown", e => { e.preventDefault(); press("p" + e.pointerId, i); });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"])
+    el.addEventListener(type, e => release("p" + e.pointerId));
+  el.addEventListener("click", e => {          // Enter or Space on a focused key
+    if (e.detail === 0) { press("click", i); setTimeout(() => release("click"), 150); }
+  });
+  el.addEventListener("contextmenu", e => e.preventDefault());
+  $("keys").append(el);
+
+  const card = document.createElement("div");  // welcome guide
+  card.style.setProperty("--c", COLORS[i]);
+  card.textContent = `${KEYS[i]} = ${note}`;
+  $("guide").append(card);
+  return el;
+});
+
+function press(source, i) {
+  if (held.has(source)) return;
+  unlockAudio();
+  held.set(source, i);
+  keyEls[i].classList.add("down");
+  playTone(i);
+  judge(i);
+}
+function release(source) {
+  const i = held.get(source);
+  if (i === undefined) return;
+  held.delete(source);
+  if (![...held.values()].includes(i)) keyEls[i].classList.remove("down");
+}
+const releaseAll = () => [...held.keys()].forEach(release);
+
+window.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || paused()) return;
+  if (e.target.matches("input[type=search], input[type=text], textarea")) return;
+  const i = KEYS.findIndex(k => e.code === "Key" + k);
+  if (i < 0) return;
+  e.preventDefault();
+  if (!e.repeat) press(e.code, i);
+});
+window.addEventListener("keyup", e => release(e.code));
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", anchor);
+
+/* ========= SEARCH ========= */
+const clean = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+function makeButton(text, action) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.addEventListener("click", action);
+  return b;
+}
+const matches = () => [...Object.keys(SONGS), ...custom.keys()]
+  .filter(name => clean(name).includes(clean($("search").value)));
+
+function showResults() {
+  const found = matches(), box = $("results");
+  box.replaceChildren(...found.map(name => makeButton(name, () => choose(name))));
+  if (!found.length) {
+    const p = document.createElement("p");
+    p.textContent = "No song found.";
+    box.append(p, makeButton("+ Add Custom Song", () => openAdd($("search").value)));
+  }
+  box.hidden = false;
+}
+for (const type of ["focus", "input"]) $("search").addEventListener(type, showResults);
+$("search").addEventListener("keydown", e => {
+  if (e.key === "Enter" && matches().length) choose(matches()[0]);
+  if (e.key === "Escape") $("search").blur();
+});
+$("results").addEventListener("mousedown", e => e.preventDefault());  // keep focus until click
+$("search").addEventListener("blur", () => setTimeout(() => {
+  if (!$("results").contains(document.activeElement)) $("results").hidden = true;
+}, 150));
+
+/* ========= CUSTOM SONGS ========= */
+function listSaved() {
+  $("saved").replaceChildren(...[...custom.keys()].map(name => {
+    const row = document.createElement("div"), label = document.createElement("span");
+    label.textContent = name;
+    row.append(label, makeButton("Delete", () => {
+      custom.delete(name);
+      store("piano-custom", [...custom]);
+      try {
+        for (const mode of ["practice", "arcade"]) localStorage.removeItem(`piano-best:${name}:${mode}`);
+      } catch {}
+      if (songName === name) choose("Twinkle Twinkle Little Star");
+      listSaved();
+    }));
+    return row;
+  }));
+}
+
+function openAdd(title = "") {
+  releaseAll();
+  $("results").hidden = true;
+  $("newTitle").value = title;
+  $("newNotes").value = $("error").textContent = "";
+  listSaved();
+  $("addBox").showModal();
+}
+
+$("save").addEventListener("click", () => {
+  const title = $("newTitle").value.trim();
+  const words = $("newNotes").value.trim().split(/\s+/).filter(Boolean);
+  const parsed = words.map(w => /^[a-g][45]?$/i.test(w) ? w[0].toUpperCase() + (w[1] || "4") : w);
+  const bad = words.filter((w, i) => !NOTES.includes(parsed[i]));
+  let error = "";
+  if (!title) error = "Type a song title.";
+  else if (Object.keys(SONGS).some(s => clean(s) === clean(title))) error = "That title is a built-in song. Pick another.";
+  else if (!words.length) error = "Type at least one note.";
+  else if (bad.length) error = "Not valid notes from C4 to C5: " + bad.join(", ");
+  $("error").textContent = error;
+  if (error) return;
+
+  custom.set(title, parsed);
+  const saved = store("piano-custom", [...custom]);
+  try {   // new notes, so old best scores no longer apply
+    for (const mode of ["practice", "arcade"]) localStorage.removeItem(`piano-best:${title}:${mode}`);
+  } catch {}
+  $("addBox").close();
+  choose(title);
+  start();
+  if (!saved) say("Could not save in this browser", "#ff8d9b");
+});
+
+/* ========= CONTROLS ========= */
+$("add").addEventListener("click", () => openAdd());
+$("close").addEventListener("click", () => $("addBox").close());
+$("help").addEventListener("click", () => { releaseAll(); $("welcome").showModal(); });
+$("play").addEventListener("click", () => { unlockAudio(); $("welcome").close(); });
+$("start").addEventListener("click", e => { start(); e.target.blur(); });
+$("mode").addEventListener("change", e => { e.target.blur(); reset(); });
+$("bpm").addEventListener("input", e => {
+  const beats = songTime / spb();     // stay at the same place in the song
+  bpm = Number(e.target.value);
+  songTime = beats * spb();
+  anchor();
+  $("bpmText").textContent = bpm;
+});
+
+new ResizeObserver(() => {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * ratio;
+  canvas.height = canvas.clientHeight * ratio;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}).observe($("screen"));
+
+choose("Twinkle Twinkle Little Star");
+$("welcome").showModal();
+loop();
+</script>
+</body>
+</html>
